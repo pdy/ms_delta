@@ -19,3 +19,7 @@ Example create:
 Example apply:
         ms_delta apply -s "C:\source_data" -t "C:\applied_data_patches" -p "C:\patches"
 ```
+
+# Building
+C++20 is required.
+From vcvarsall developer terminal, run `.\build.bat` to build release version. To build debug, run `.\build.bat debug`.

@@ -22,7 +22,7 @@ if not exist "%OUT%\" (
     exit /b 1
 )
 
-set "CL_FLAGS=/nologo /TP /EHsc /std:c++latest /WX /DUNICODE /D_UNICODE /D_WINDOWS /DWIN32 /FS"
+set "CL_FLAGS=/nologo /TP /EHsc /std:c++20 /WX /DUNICODE /D_UNICODE /D_WINDOWS /DWIN32 /FS"
 
 if /i "%CONFIG%"=="debug" (
     set "CL_FLAGS=%CL_FLAGS% /Ob0 /Od /RTC1 /MTd /Zi /Fd%OUT%\\"
