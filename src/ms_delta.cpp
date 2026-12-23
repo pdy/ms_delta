@@ -30,10 +30,15 @@
 #include <optional>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <syncstream>
 #include <thread>
 #include <vector>
 #include <iostream>
+#include <format>
+#include <memory>
+#include <charconv>
+#include <concepts>
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -339,7 +344,7 @@ std::optional<fs::path> find_target(const fs::path &src_file, const Args &args)
 
 std::optional<fs::path> find_patch(const fs::path &src_file, const Args &args)
 {
-  fs::path ret_patch(format("{}\\{}", args.patches_folder, src_file.filename().string()));
+  fs::path ret_patch(std::format("{}\\{}", args.patches_folder, src_file.filename().string()));
   ret_patch.replace_extension(args.patch_file_extension);
 
   std::error_code ec;
