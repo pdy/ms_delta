@@ -1,0 +1,12 @@
+CompileFlags:
+  Compiler: clang-cl
+  Add:
+    - /TP
+    - /EHsc
+    - /std:c++latest
+    - /DUNICODE
+    - /D_UNICODE
+    - /D_WINDOWS
+    - /DWIN32
+    - /MT
+    - -Wno-pragma-pack
