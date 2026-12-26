@@ -26,7 +26,6 @@
 #include <cstddef>
 #include <functional>
 #include <mutex>
-#include <new>
 #include <optional>
 #include <filesystem>
 #include <string>
@@ -36,7 +35,6 @@
 #include <vector>
 #include <iostream>
 #include <format>
-#include <memory>
 #include <charconv>
 #include <concepts>
 
@@ -92,8 +90,7 @@ struct Args
   thread_count_t thread_count {0};
 };
 
-class alignas(std::hardware_constructive_interference_size)
-ThreadPool final
+class ThreadPool final
 {
   // data
   std::vector<fs::path> m_source_files;
@@ -103,7 +100,7 @@ ThreadPool final
   // state for threading
   std::mutex m_source_files_mutex = {};
   std::atomic_bool m_running { false };
-  std::unique_ptr<std::jthread[]> m_threads = {};
+  std::vector<std::jthread> m_threads = {};
   std::atomic_uint32_t m_ids{1};
 
   // callback
@@ -124,21 +121,22 @@ public:
       return;
 
     m_running = true;
-    m_threads = std::make_unique<std::jthread[]>(m_args.thread_count);
+    m_threads.reserve(m_args.thread_count);
     for(thread_count_t i = 0; i < m_args.thread_count; ++i)
     {
-      m_threads[i] = std::jthread([this, w = &ThreadPool::worker]{ std::invoke(w, this); });
+      m_threads.emplace_back([this, w = &ThreadPool::worker]{ std::invoke(w, this); });
     }
   }
 
   void join()
   {
-    for(thread_count_t i = 0; i < m_args.thread_count; ++i)
+    for(auto &thread : m_threads)
     {
-      if(m_threads[i].joinable())
-        m_threads[i].join();
+      if(thread.joinable())
+        thread.join();
     }
 
+    m_threads.clear();
     m_ids = 1;
     std::osyncstream(std::cout) << "All threads completed\n";
   }
@@ -402,7 +400,7 @@ int run_create(Args args)
     return ERROR_PATH_NOT_FOUND;
   }
 
-  const auto source_files = list_files(args.source);
+  auto source_files = list_files(args.source);
   if(source_files.empty()) {
     std::cout << "Source folder [" << args.source << "] is empty or does not exists\n";
     return ERROR_FILE_NOT_FOUND;
@@ -463,7 +461,7 @@ int run_apply(Args args)
     return ERROR_PATH_NOT_FOUND;
   }
 
-  const auto source_files = list_files(args.source);
+  auto source_files = list_files(args.source);
   if(source_files.empty()) {
     std::cout << "Source folder [" << args.source << "] is empty or does not exists\n";
     return ERROR_FILE_NOT_FOUND;
