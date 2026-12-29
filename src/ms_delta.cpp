@@ -25,7 +25,6 @@
 #include <atomic>
 #include <cstddef>
 #include <functional>
-#include <mutex>
 #include <optional>
 #include <filesystem>
 #include <string>
@@ -46,7 +45,7 @@
 
 namespace fs = std::filesystem;
 
-static constexpr std::string_view DEFAULT_PATCH_EXTENSION = ".patch";
+static constexpr std::string_view DEFAULT_PATCH_EXTENSION = ".delta";
 
 namespace {
 
@@ -93,18 +92,17 @@ struct Args
 class ThreadPool final
 {
   // data
-  std::vector<fs::path> m_source_files;
+  const std::vector<fs::path> m_source_files;
   Args m_args;
-  std::size_t m_avail_idx = 0;
 
   // state for threading
-  std::mutex m_source_files_mutex = {};
+  std::atomic_size_t m_avail_idx = 0;
   std::atomic_bool m_running { false };
   std::vector<std::jthread> m_threads = {};
-  std::atomic_uint32_t m_ids{1};
+  std::atomic_uint32_t m_thread_ids{1};
 
   // callback
-  std::function<void(const fs::path&, const Args&, std::ostream&)> m_action;
+  std::function<void(const fs::path&, const Args&, std::osyncstream &out)> m_action;
 
 public:
 
@@ -113,19 +111,12 @@ public:
   ThreadPool(std::vector<fs::path> source_files, Args args, Callback action)
     : m_source_files{std::move(source_files)}, m_args{std::move(args)}, m_action{std::move(action)}
   {
+    start(m_args.thread_count);
   }
 
-  void start()
+  ~ThreadPool()
   {
-    if(m_source_files.empty())
-      return;
-
-    m_running = true;
-    m_threads.reserve(m_args.thread_count);
-    for(thread_count_t i = 0; i < m_args.thread_count; ++i)
-    {
-      m_threads.emplace_back([this, w = &ThreadPool::worker]{ std::invoke(w, this); });
-    }
+    join();
   }
 
   void join()
@@ -137,38 +128,42 @@ public:
     }
 
     m_threads.clear();
-    m_ids = 1;
-    std::osyncstream(std::cout) << "All threads completed\n";
+    m_thread_ids = 1;
+    std::cout << "All threads completed\n";
   }
 
 private:
 
+  void start(thread_count_t thread_count)
+  {
+    if(m_source_files.empty())
+      return;
+
+    m_running = true;
+    m_threads.reserve(thread_count);
+    for(thread_count_t i = 0; i < thread_count; ++i)
+    {
+      m_threads.emplace_back([this, w = &ThreadPool::worker]{ std::invoke(w, this); });
+    }
+  }
+
   void worker()
   {
-    const uint32_t id = m_ids++;
+    const uint32_t id = m_thread_ids++;
     while(m_running)
     {
-      fs::path source_path;
+      const size_t idx = m_avail_idx.fetch_add(1);
+      if(idx >= m_source_files.size())
       {
-        std::lock_guard lock(m_source_files_mutex);
-
-        if(!m_running)
-          break;
-
-        if(m_avail_idx >= m_source_files.size())
-        {
-          m_avail_idx = 0;
-          m_running = false;
-          break;
-        }
-
-        source_path = m_source_files[m_avail_idx];
-        ++m_avail_idx;
-
-        std::osyncstream(std::cout) << "Thread [" << id << "] " << source_path.filename() << '\n';
+        m_running = false;
+        break;
       }
 
+      // it's only safe as we do not modify files list during the work
+      const auto &source_path = m_source_files[idx];
+
       std::osyncstream out(std::cout);
+      out << "Thread [" << id << "] " << source_path.filename() << '\n';
       m_action(source_path, m_args, out);
     }
 
@@ -213,6 +208,8 @@ std::optional<Args> process_args(int argc, char *argv[])
   if(argc < 2) {
     return std::nullopt;
   }
+
+  std::cout << '\n';
 
   Args ret;
   const std::string_view cmd{ argv[1] };
@@ -266,7 +263,12 @@ std::optional<Args> process_args(int argc, char *argv[])
   else if(!ret.patch_file_extension.starts_with('.'))
     ret.patch_file_extension = std::format(".{}", ret.patch_file_extension);
 
-  std::cout << "\nsource [" << ret.source << "] target [" << ret.target << "] patches [" << ret.patches_folder << "] extension [" << ret.patch_file_extension << "] thread count [" << ret.thread_count << "]\n\n";
+  std::cout <<
+    "\nsource:       [" << ret.source << "]"
+    "\ntarget:       [" << ret.target << "]"
+    "\npatches:      [" << ret.patches_folder << "]"
+    "\nextension:    [" << ret.patch_file_extension << "]"
+    "\nthread count: [" << ret.thread_count << "]\n\n";
 
   if(!ok)
     return std::nullopt;
@@ -352,7 +354,7 @@ std::optional<fs::path> find_patch(const fs::path &src_file, const Args &args)
   return ret_patch;
 };
 
-void create_delta(const fs::path &src_file, const Args &args, std::ostream &out)
+void create_delta(const fs::path &src_file, const Args &args, std::osyncstream &out)
 {
   const auto patch_file_path = std::format("{}\\{}{}", args.patches_folder, src_file.filename().stem().string(), args.patch_file_extension);
   std::error_code ec;
@@ -367,10 +369,8 @@ void create_delta(const fs::path &src_file, const Args &args, std::ostream &out)
     return;
   }
 
-  {
-    std::osyncstream(std::cout) <<
-      "\tRunning delta for " << src_file.filename() << " saving to [" << patch_file_path << "]\n";
-  }
+  out << "\tRunning delta for " << src_file.filename() << " saving to [" << patch_file_path << "]\n";
+  out.emit();
 
   const BOOL ok = CreateDeltaA(
     DELTA_FILE_TYPE_SET_RAW_ONLY,
@@ -408,19 +408,18 @@ int run_create(Args args)
 
   if(args.thread_count <= 1) {
     for(const fs::path &src : source_files) {
-      create_delta(src, args, std::cout);
+      std::osyncstream out(std::cout);
+      create_delta(src, args, out);
     }
   }
   else {
     ThreadPool pool(std::move(source_files), std::move(args), create_delta);
-    pool.start();
-    pool.join();
   }
 
   return 0;
 }
 
-void apply_delta(const fs::path &src_file, const Args &args, std::ostream &out)
+void apply_delta(const fs::path &src_file, const Args &args, std::osyncstream &out)
 {
   const auto target_file_path = std::format("{}\\{}", args.target, src_file.filename().string());
   std::error_code ec;
@@ -435,10 +434,8 @@ void apply_delta(const fs::path &src_file, const Args &args, std::ostream &out)
     return;
   }
 
-  {
-    std::osyncstream(std::cout) <<
-      "\tRunning apply delta for " << src_file.filename() << " saving to [" << target_file_path << "]\n";
-  }
+  out << "\tRunning apply delta for " << src_file.filename() << " saving to [" << target_file_path << "]\n";
+  out.emit();
 
   const BOOL ok = ApplyDeltaA(
     DELTA_FLAG_IGNORE_FILE_SIZE_LIMIT,
@@ -469,13 +466,12 @@ int run_apply(Args args)
 
   if(args.thread_count <= 1) {
     for(const fs::path &src : source_files) {
-      apply_delta(src, args, std::cout);
+      std::osyncstream out(std::cout);
+      apply_delta(src, args, out);
     }
   }
   else {
     ThreadPool pool(std::move(source_files), std::move(args), apply_delta);
-    pool.start();
-    pool.join();
   }
 
   return 0;
